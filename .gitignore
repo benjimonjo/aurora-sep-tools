@@ -1,0 +1,6 @@
+*.log
+boot-diag.txt
+*.img
+*.img.zst
+*.bin
+__pycache__/

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Pull the latest aurora-silicon SEP driver into the kernel tree, commit it on
+# the kernel branch, rebuild, and (with --install) install the kernel.
+# Run as your normal user; sudo is only used by the install step.
+#
+# usage: aurora-sep-update [--install] [--force]
+#   --install  run setup/02-install-kernel.sh after a successful build
+#   --force    rebuild even if the aurora driver hasn't changed
+#
+# Only drivers/soc/apple (SEP files) and include/linux/apple-sep-fv.h are
+# synced automatically, with our fixes (port-aurora-sep.py + patches/) applied
+# on top. Changes aurora makes to the DT, spi-apple, trusted keys or Kconfig
+# are listed for you to review and merge by hand.
+set -euo pipefail
+
+CONF=/etc/aurora-sep/updater.conf
+SELF_DIR="$(dirname "$(readlink -f "$0")")"
+# defaults when run from the repo checkout without an installed config
+[[ -f "$SELF_DIR/../config.sh" ]] && . "$SELF_DIR/../config.sh"
+# shellcheck source=/dev/null
+[[ -r "$CONF" ]] && . "$CONF"
+KTREE="${KTREE:-$HOME/linux-fairydust}"
+AURORA_REF="${AURORA_REF:-aurora/feat/sep}"
+LOCALVERSION="${LOCALVERSION:--sep}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-fairydust-sep-touchid}"
+PORT="$SELF_DIR/port-aurora-sep.py"
+[[ -f "$PORT" ]] || PORT=/usr/local/lib/aurora-sep/port-aurora-sep.py
+
+INSTALL=0; FORCE=0
+for a in "$@"; do
+    case "$a" in
+        --install) INSTALL=1 ;;
+        --force) FORCE=1 ;;
+        *) echo "unknown option: $a" >&2; exit 2 ;;
+    esac
+done
+
+cd "$KTREE"
+branch="$(git branch --show-current)"
+[[ "$branch" == "$KERNEL_BRANCH" ]] || {
+    echo "expected branch $KERNEL_BRANCH, on '$branch'" >&2; exit 1; }
+if ! git diff --quiet -- drivers/soc/apple include/linux/apple-sep-fv.h; then
+    echo "uncommitted changes in drivers/soc/apple; commit or stash them first" >&2; exit 1
+fi
+
+old="$(git rev-parse "$AURORA_REF")"
+echo "==> Fetching ${AURORA_REF}"
+git fetch --filter=blob:none aurora "${AURORA_REF#aurora/}"
+new="$(git rev-parse "$AURORA_REF")"
+
+if [[ "$old" == "$new" && "$FORCE" == 0 ]]; then
+    echo "aurora driver unchanged (${new:0:12}); nothing to do (use --force to rebuild anyway)"
+    exit 0
+fi
+if [[ "$old" != "$new" ]]; then
+    echo "==> aurora ${old:0:12} -> ${new:0:12}"
+    git log --oneline "$old..$new" -- drivers/soc/apple tools/aurora-sep drivers/spi/spi-apple.c \
+        arch/arm64/boot/dts/apple/t8112.dtsi arch/arm64/boot/dts/apple/t8112-j413.dts \
+        security/keys include/keys | head -40 || true
+fi
+
+echo "==> Porting driver files"
+python3 -I "$PORT" --tree "$KTREE" --ref "$AURORA_REF"
+git add -A drivers/soc/apple include/linux/apple-sep-fv.h
+if ! git diff --cached --quiet; then
+    git commit -q -m "soc: apple: sep: sync aurora-silicon driver to $(git rev-parse --short=12 "$AURORA_REF")
+
+Re-ported with aurora-sep-tools/updater/port-aurora-sep.py."
+    echo "    committed $(git log -1 --format='%h %s')"
+    echo "    push it with: git -C $KTREE push fork $KERNEL_BRANCH"
+fi
+
+# Things the port script deliberately does not merge: show them so you can decide.
+for f in arch/arm64/boot/dts/apple/t8112.dtsi arch/arm64/boot/dts/apple/t8112-j413.dts \
+         drivers/spi/spi-apple.c security/keys/trusted-keys/trusted_core.c \
+         include/keys/trusted-type.h drivers/soc/apple/Kconfig; do
+    if ! git diff --quiet "$old" "$new" -- "$f"; then
+        echo "!! aurora changed $f; review: git -C $KTREE diff ${old:0:12} ${new:0:12} -- $f"
+    fi
+done
+
+echo "==> Building (LOCALVERSION=$LOCALVERSION)"
+LOG="$HOME/.cache/aurora-sep-build.log"; mkdir -p "$(dirname "$LOG")"
+if ! make LOCALVERSION="$LOCALVERSION" -j"$(nproc)" >"$LOG" 2>&1; then
+    echo "!! build failed; first errors:" >&2
+    grep -m20 -B2 -A8 -E '(^|\s)error[:\[]' "$LOG" >&2 || tail -30 "$LOG" >&2
+    echo "full log: $LOG" >&2
+    exit 1
+fi
+echo "    built $(make -s LOCALVERSION="$LOCALVERSION" kernelrelease)"
+
+INSTALLER="${TOOLS_DIR:-$HOME/aurora-sep-tools}/setup/02-install-kernel.sh"
+if [[ "$INSTALL" == 1 ]]; then
+    "$INSTALLER"
+else
+    echo "Install with: $INSTALLER"
+fi

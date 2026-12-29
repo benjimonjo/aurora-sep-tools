@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# dnf5 post-transaction hook for the fairydust-sep Touch ID setup
+# (installed by setup/05-install-updater.sh).
+# Installed as /usr/local/sbin/aurora-sep-dnf-hook, called by
+# /etc/dnf/libdnf5-plugins/actions.d/aurora-sep.actions after any transaction
+# that touches kernel*, libfprint, fprintd, m1n1 or u-boot.
+#
+# It only does fast, safe things; it never loads the SEP module:
+#  1. keep m1n1 on the -sep kernel's devicetrees (a Fedora kernel update
+#     repoints /boot/dtb at its own DTs, which lack the SPI2/Mesa nodes)
+#  2. rebuild the private /opt/aurora-sep libfprint when Fedora's libfprint
+#     version changes (fprintd from Fedora must match it)
+#  3. tell you when the default kernel isn't the -sep one, when Fedora's m1n1
+#     moved past the patched stage 2, or when the aurora driver has new
+#     commits (then run: aurora-sep-update)
+#
+# Settings: /etc/aurora-sep/updater.conf. Log: /var/log/aurora-sep-updater.log
+set -uo pipefail
+
+CONF=/etc/aurora-sep/updater.conf
+PIN_DTB=1
+REBUILD_LIBFPRINT=1
+CHECK_UPSTREAM=1
+BUILD_USER=""
+KTREE=""
+AURORA_REF=aurora/feat/sep
+LOCALVERSION=-sep
+FPRINT_PREFIX=/opt/aurora-sep
+M1N1_DEST=/usr/local/lib/m1n1-sep
+M1N1_SRC=""
+M1N1_BASE=2.0.1
+TOOLS_DIR=""
+# shellcheck source=/dev/null
+[[ -r "$CONF" ]] && . "$CONF"
+
+LOG=/var/log/aurora-sep-updater.log
+LOCK=/run/aurora-sep-dnf-hook.lock
+STATE=/var/lib/aurora-sep
+mkdir -p "$STATE"
+exec 9>"$LOCK"; flock -n 9 || exit 0   # one run per transaction is enough
+
+say() { echo "aurora-sep: $*"; echo "$(date -Is) $*" >>"$LOG"; }
+as_user() { runuser -u "$BUILD_USER" -- "$@"; }
+
+# --- 1. devicetree pin -------------------------------------------------------
+sep_kver() {
+    local d best=""
+    for d in /usr/lib/modules/*"$LOCALVERSION"/; do
+        [[ -d "$d/dtb/apple" ]] && best="$(basename "$d")"
+    done
+    printf '%s\n' "$best" | sort -V | tail -1
+}
+
+if [[ "$PIN_DTB" == 1 ]]; then
+    K="$(sep_kver)"
+    if [[ -n "$K" ]]; then
+        want="dtb-$K"
+        if [[ "$(readlink /boot/dtb 2>/dev/null)" != "$want" ]]; then
+            say "repointing /boot/dtb $(readlink /boot/dtb 2>/dev/null || echo none) -> $want and updating m1n1"
+            ln -sfn "$want" /boot/dtb
+            if /usr/bin/update-m1n1 >>"$LOG" 2>&1; then
+                say "m1n1 updated with $K devicetrees"
+            else
+                say "ERROR: update-m1n1 failed, see $LOG"
+            fi
+        fi
+    fi
+fi
+
+# --- 2. private libfprint ----------------------------------------------------
+if [[ "$REBUILD_LIBFPRINT" == 1 && -n "$BUILD_USER" && -n "$KTREE" ]]; then
+    sysver="$(rpm -q --qf '%{VERSION}' libfprint 2>/dev/null || true)"
+    built="$(cat "$FPRINT_PREFIX/VERSION" 2>/dev/null || true)"
+    if [[ -n "$sysver" && "$sysver" != "$built" ]]; then
+        say "Fedora libfprint is $sysver, $FPRINT_PREFIX has ${built:-nothing}; rebuilding (takes a few minutes)"
+        if bdir="$(as_user /usr/local/bin/aurora-sep-build-libfprint "$sysver" "$KTREE" "$AURORA_REF" 2>>"$LOG")"; then
+            if ninja -C "$bdir" install >>"$LOG" 2>&1; then
+                echo "$sysver" >"$FPRINT_PREFIX/VERSION"
+                systemctl try-restart fprintd.service
+                say "libfprint $sysver + aurora patch installed to $FPRINT_PREFIX"
+            else
+                say "ERROR: installing rebuilt libfprint failed, see $LOG"
+            fi
+        else
+            say "WARNING: could not rebuild libfprint $sysver with the aurora patch (see $LOG)."
+            say "         fprintd keeps using libfprint ${built:-?}; Touch ID may break until fixed."
+        fi
+    fi
+fi
+
+# --- 3. notices --------------------------------------------------------------
+K="$(sep_kver)"
+if [[ -n "$K" ]]; then
+    def="$(grubby --default-kernel 2>/dev/null || true)"
+    if [[ "$def" != *"$K"* ]]; then
+        say "note: default boot kernel is ${def##*/}; Touch ID only works in $K"
+    fi
+fi
+
+if grep -q "^M1N1=.*$M1N1_DEST/" /etc/sysconfig/update-m1n1 2>/dev/null; then
+    fedver="$(rpm -q --qf '%{VERSION}' m1n1 2>/dev/null || true)"
+    if [[ -n "$fedver" && "$fedver" != "$M1N1_BASE" ]]; then
+        say "note: Fedora m1n1 is now $fedver but stage 2 is the patched $M1N1_BASE build;"
+        say "      rebase ${M1N1_SRC:-the m1n1 tree} onto v$fedver and rerun ${TOOLS_DIR:-aurora-sep-tools}/setup/03-install-m1n1.sh"
+    fi
+fi
+
+if [[ "$CHECK_UPSTREAM" == 1 && -n "$BUILD_USER" && -n "$KTREE" ]]; then
+    remote="$(as_user timeout 20 git -C "$KTREE" ls-remote aurora "${AURORA_REF#aurora/}" 2>/dev/null | cut -f1)"
+    local_rev="$(as_user git -C "$KTREE" rev-parse "$AURORA_REF" 2>/dev/null || true)"
+    if [[ -n "$remote" && "$remote" != "$local_rev" ]]; then
+        say "aurora SEP driver has new commits (${remote:0:12}); run 'aurora-sep-update' as $BUILD_USER to rebuild"
+    fi
+fi
+exit 0

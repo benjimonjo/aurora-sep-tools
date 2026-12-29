@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Build libfprint <version> + the aurora apple-sep patch for /opt/aurora-sep.
+# Runs as the normal user; prints the build dir on success. Install separately
+# (as root): ninja -C <builddir> install
+#
+# usage: aurora-sep-build-libfprint <version> [kernel-tree] [aurora-ref]
+set -euo pipefail
+VER="${1:?libfprint version, e.g. 1.94.100}"
+KTREE="${2:-$HOME/linux-fairydust}"
+REF="${3:-aurora/feat/sep}"
+PREFIX=/opt/aurora-sep
+SRC="$HOME/src/libfprint-aurora-$VER"
+PATCH="$(mktemp)"; trap 'rm -f "$PATCH"' EXIT
+
+# Prefer a patch named for this exact version, else the 1.94.100 one.
+if ! git -C "$KTREE" show "$REF:tools/aurora-sep/patches/libfprint-$VER-apple-sep.patch" >"$PATCH" 2>/dev/null; then
+    git -C "$KTREE" show "$REF:tools/aurora-sep/patches/libfprint-1.94.100-apple-sep.patch" >"$PATCH"
+fi
+
+if [[ ! -d "$SRC/.git" ]]; then
+    git clone -q --depth 1 --branch "v$VER" \
+        https://gitlab.freedesktop.org/libfprint/libfprint.git "$SRC" >&2
+fi
+cd "$SRC"
+git checkout -q -- . && git clean -qfdx
+git apply "$PATCH" || { echo "aurora patch does not apply to libfprint $VER" >&2; exit 2; }
+
+meson setup build -Dprefix="$PREFIX" -Dlibdir=lib -Ddrivers=default \
+    -Dintrospection=false -Dgtk-examples=false -Ddoc=false -Dinstalled-tests=false \
+    -Dudev_rules=disabled -Dudev_hwdb=disabled >&2
+ninja -C build >&2
+meson test -C build --print-errorlogs >&2
+echo "$SRC/build"

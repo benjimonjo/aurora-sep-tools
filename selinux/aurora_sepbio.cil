@@ -1,0 +1,28 @@
+; Let fprintd (and only fprintd) use the apple-sep Touch ID node /dev/sep-bio.
+; Without this the node gets the generic device_t label and fprintd_t is denied.
+(type sepbio_device_t)
+(roletype object_r sepbio_device_t)
+; device_node: lets it live on devtmpfs and lets udev label it
+(typeattributeset device_node (sepbio_device_t))
+(allow fprintd_t sepbio_device_t (chr_file (getattr open read write ioctl lock)))
+(filecon "/dev/sep-bio" char (system_u object_r sepbio_device_t ((s0) (s0))))
+
+; The driver keeps its state in /var/lib and reads/writes it while serving
+; fprintd's ioctls, so those reads are checked against fprintd_t. Give the
+; files their own type: fprintd may read/write them, nothing else new.
+(type sepstate_t)
+(roletype object_r sepstate_t)
+(typeattributeset file_type (sepstate_t))
+(typeattributeset non_security_file_type (sepstate_t))
+(typeattributeset non_auth_file_type (sepstate_t))
+(allow fprintd_t sepstate_t (file (getattr open read write append lock ioctl)))
+(filecon "/var/lib/aurora-sep-.*\.bin" file (system_u object_r sepstate_t ((s0) (s0))))
+(filecon "/var/lib/apple-sep-catacomb-.*\.bin" file (system_u object_r sepstate_t ((s0) (s0))))
+; files the driver creates later (as kernel_t) get the type straight away
+(typetransition kernel_t var_lib_t file "aurora-sep-host-state.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "aurora-sep-keybag.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "aurora-sep-refkey.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "aurora-sep-refkey-v2.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "apple-sep-catacomb-master.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "apple-sep-catacomb-owner.bin" sepstate_t)
+(typetransition kernel_t var_lib_t file "apple-sep-catacomb-user.bin" sepstate_t)

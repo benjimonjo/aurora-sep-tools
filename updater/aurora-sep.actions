@@ -1,0 +1,8 @@
+# dnf5 actions (libdnf5-plugin-actions): keep the fairydust-sep Touch ID setup
+# consistent after package changes. Format:
+#   callback:package_filter:direction:options:command
+post_transaction:kernel*:::/usr/local/sbin/aurora-sep-dnf-hook
+post_transaction:libfprint:::/usr/local/sbin/aurora-sep-dnf-hook
+post_transaction:fprintd:::/usr/local/sbin/aurora-sep-dnf-hook
+post_transaction:m1n1*:::/usr/local/sbin/aurora-sep-dnf-hook
+post_transaction:uboot-images-armv8:::/usr/local/sbin/aurora-sep-dnf-hook
