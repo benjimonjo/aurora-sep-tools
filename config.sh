@@ -8,7 +8,10 @@ TOOLS_DIR="${TOOLS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 KTREE="${KTREE:-$HOME/linux-fairydust}"
 KERNEL_REPO="${KERNEL_REPO:-https://github.com/benjimonjo/linux.git}"
 KERNEL_BRANCH="${KERNEL_BRANCH:-fairydust-sep-touchid}"
-LOCALVERSION="${LOCALVERSION:--sep}"          # kernel release: 7.3.8-fairydust-sep
+LOCALVERSION="${LOCALVERSION:--sep}"          # kernel release: <ver>-fairydust-sep
+UPSTREAM_REMOTE="${UPSTREAM_REMOTE:-origin}"   # AsahiLinux/linux in $KTREE
+ASAHI_REPO="${ASAHI_REPO:-https://github.com/AsahiLinux/linux.git}"
+UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-fairydust}"
 
 # Upstream SEP driver, its userspace tools and libfprint patch
 AURORA_REPO="${AURORA_REPO:-https://github.com/aurora-silicon/linux.git}"

@@ -11,7 +11,15 @@ if [[ -d "$KTREE/.git" ]]; then
     echo "==> kernel tree exists: $KTREE"
 else
     echo "==> cloning kernel ($KERNEL_BRANCH) -> $KTREE (blob-less, still large)"
-    git clone --filter=blob:none --branch "$KERNEL_BRANCH" "$KERNEL_REPO" "$KTREE"
+    # the fork is "fork"; "origin" is Asahi (fairydust upstream), as the updater expects
+    git clone --filter=blob:none -o fork --branch "$KERNEL_BRANCH" "$KERNEL_REPO" "$KTREE"
+fi
+git -C "$KTREE" remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1 \
+    || git -C "$KTREE" remote add "$UPSTREAM_REMOTE" "$ASAHI_REPO"
+git -C "$KTREE" fetch --filter=blob:none "$UPSTREAM_REMOTE" "$UPSTREAM_BRANCH"
+# fairydust is force-pushed upstream: remember which commit this branch sits on
+if ! git -C "$KTREE" rev-parse -q --verify refs/tags/fairydust-sep/base >/dev/null; then
+    git -C "$KTREE" tag fairydust-sep/base "$(cat "$TOOLS_DIR/config/fairydust-base")"
 fi
 git -C "$KTREE" remote get-url aurora >/dev/null 2>&1 \
     || git -C "$KTREE" remote add aurora "$AURORA_REPO"

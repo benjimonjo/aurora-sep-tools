@@ -36,6 +36,7 @@ setup/04-install-userspace.sh  libfprint, iBoot backup, Mesa calibration,
                            aurora-sep.service (disabled), fprintd drop-in, SELinux
 setup/05-install-updater.sh    dnf5 hook + aurora-sep-update
 setup/06-finalize.sh       default kernel, enable service, PAM fingerprint
+setup/boot-once.sh         boot the built -sep kernel once (--reboot to reboot now)
 updater/                   dnf hook, aurora-sep-update, port script, libfprint builder
 patches/                   our fixes re-applied on top of aurora's driver files
 selinux/aurora_sepbio.cil  labels /dev/sep-bio + driver state files for fprintd
@@ -69,14 +70,14 @@ hardware`. The SEP registration is one-shot per boot, so reboot (into the
 ## Test
 
 ```bash
-sudo grub2-reboot "$(cat /etc/machine-id)-7.3.8-fairydust-sep" && sudo reboot
+setup/boot-once.sh --reboot
 # after boot: load the driver with xART writes, provision the keybag
 sudo systemctl start aurora-sep.service && fprintd-list "$USER"
 fprintd-enroll        # ~17 touches, until "enroll-completed"
 fprintd-verify
 ```
 
-Reboot once more (same `grub2-reboot` line), start the service and
+Reboot once more (`setup/boot-once.sh --reboot`), start the service and
 `fprintd-verify` again. `dmesg` should show `identity count 1 after Catacomb
 restore`. Only then:
 
@@ -89,8 +90,18 @@ setup/06-finalize.sh
 - **dnf hook** (after kernel/libfprint/fprintd/m1n1/u-boot transactions):
   keeps `/boot/dtb` and m1n1 on the `-sep` kernel's devicetrees, rebuilds the
   private libfprint when Fedora's changes, and warns when the default kernel
-  isn't `-sep`, Fedora's m1n1 moved past 2.0.1, or aurora has new commits.
+  isn't `-sep`, Fedora's m1n1 moved past 2.0.1, or aurora / fairydust have
+  new commits.
   Log: `/var/log/aurora-sep-updater.log`; settings: `/etc/aurora-sep/updater.conf`.
+- **`fairydust-sep-update [--install] [--push] [--force]`**: when Asahi updates
+  (force-pushes) `fairydust`, rebase our commits onto it and build
+  `<new version>-fairydust-sep`. The base is kept in the local tag
+  `fairydust-sep/base` (and `config/fairydust-base` for fresh clones); the
+  previous branch is tagged `fairydust-sep/<old version>` before rebasing.
+  `--install` installs it (boots once; test Touch ID, then `06-finalize.sh`),
+  `--push` publishes the branch to your fork and keeps the old version there as
+  `fairydust-sep-touchid-<old version>`. On a conflict or build failure it
+  stops and prints how to fix or go back.
 - **`aurora-sep-update [--install]`**: fetch aurora's driver, re-port it
   (`updater/port-aurora-sep.py` + `patches/`), commit it on the kernel branch,
   rebuild, optionally install. Aurora changes to the DT, `spi-apple`, trusted

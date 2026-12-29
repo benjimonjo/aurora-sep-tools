@@ -2,9 +2,12 @@
 # read by /usr/local/sbin/aurora-sep-dnf-hook and aurora-sep-update.
 PIN_DTB=1            # keep m1n1 on the -sep kernel's devicetrees
 REBUILD_LIBFPRINT=1  # rebuild the private libfprint when Fedora's changes
-CHECK_UPSTREAM=1     # say when the aurora driver has new commits
+CHECK_UPSTREAM=1     # say when aurora or fairydust have new commits
 BUILD_USER=@BUILD_USER@
 KTREE=@KTREE@
+KERNEL_BRANCH=@KERNEL_BRANCH@
+UPSTREAM_REMOTE=@UPSTREAM_REMOTE@
+UPSTREAM_BRANCH=@UPSTREAM_BRANCH@
 AURORA_REF=@AURORA_REF@
 TOOLS_DIR=@TOOLS_DIR@
 LOCALVERSION=@LOCALVERSION@

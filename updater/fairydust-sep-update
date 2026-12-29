@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Move the SEP/Touch ID kernel branch onto the latest Asahi fairydust and
+# build <new version>-fairydust-sep. Run as your normal user.
+#
+# usage: fairydust-sep-update [--install] [--push] [--force]
+#   --install  install the new kernel afterwards (setup/02-install-kernel.sh;
+#              it boots once, the default entry stays as it was)
+#   --push     after a successful build, publish the branch to the "fork"
+#              remote; the previous version stays there as
+#              $KERNEL_BRANCH-<old version>
+#   --force    rebuild even if fairydust hasn't moved
+#
+# fairydust is force-pushed (rebased) upstream, so the base this branch sits on
+# is remembered in the local tag $BASE_TAG. Each run tags the branch before
+# rebasing as fairydust-sep/<old version>, so you can always go back:
+#   git -C $KTREE reset --hard fairydust-sep/<old version>
+# On a rebase conflict the script stops with the rebase in progress: fix and
+# `git rebase --continue` then rerun with --force, or `git rebase --abort`.
+set -euo pipefail
+
+CONF=/etc/aurora-sep/updater.conf
+SELF_DIR="$(dirname "$(readlink -f "$0")")"
+[[ -f "$SELF_DIR/../config.sh" ]] && . "$SELF_DIR/../config.sh"
+# shellcheck source=/dev/null
+[[ -r "$CONF" ]] && . "$CONF"
+KTREE="${KTREE:-$HOME/linux-fairydust}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-fairydust-sep-touchid}"
+UPSTREAM_REMOTE="${UPSTREAM_REMOTE:-origin}"
+UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-fairydust}"
+LOCALVERSION="${LOCALVERSION:--sep}"
+TOOLS_DIR="${TOOLS_DIR:-$HOME/aurora-sep-tools}"
+BASE_TAG=fairydust-sep/base
+
+INSTALL=0; PUSH=0; FORCE=0
+for a in "$@"; do
+    case "$a" in
+        --install) INSTALL=1 ;;
+        --push) PUSH=1 ;;
+        --force) FORCE=1 ;;
+        *) echo "unknown option: $a" >&2; exit 2 ;;
+    esac
+done
+
+cd "$KTREE"
+[[ -d .git/rebase-merge || -d .git/rebase-apply ]] && {
+    echo "a rebase is in progress; finish it (git rebase --continue) or abort it first" >&2; exit 1; }
+[[ "$(git branch --show-current)" == "$KERNEL_BRANCH" ]] || {
+    echo "expected branch $KERNEL_BRANCH, on '$(git branch --show-current)'" >&2; exit 1; }
+
+kver() { make -s LOCALVERSION="$LOCALVERSION" kernelrelease; }
+mkver() { # VERSION.PATCHLEVEL.SUBLEVEL from a commit's Makefile
+    git show "$1:Makefile" | awk -F' = ' '/^VERSION =/{v=$2} /^PATCHLEVEL =/{p=$2} /^SUBLEVEL =/{s=$2} END{print v"."p"."s}'
+}
+
+# Where does our work start? The recorded base, else the parent of the
+# oldest commit not on the (pre-fetch) upstream branch.
+if ! base="$(git rev-parse -q --verify "refs/tags/$BASE_TAG^{commit}")"; then
+    base="$(git merge-base HEAD "$UPSTREAM_REMOTE/$UPSTREAM_BRANCH")"
+    echo "==> no $BASE_TAG tag yet; using merge-base $(git log -1 --format='%h %s' "$base")"
+    git tag "$BASE_TAG" "$base"
+fi
+ours=$(git rev-list --count "$base..HEAD")
+echo "==> $KERNEL_BRANCH: $ours commit(s) on top of $(git log -1 --format='%h' "$base") ($(mkver "$base"))"
+
+echo "==> Fetching $UPSTREAM_REMOTE/$UPSTREAM_BRANCH"
+git fetch --filter=blob:none "$UPSTREAM_REMOTE" "$UPSTREAM_BRANCH"
+new="$(git rev-parse "$UPSTREAM_REMOTE/$UPSTREAM_BRANCH")"
+if [[ "$new" == "$base" && "$FORCE" == 0 ]]; then
+    echo "fairydust unchanged ($(git log -1 --format='%h %cd' --date=short "$new"), $(mkver "$new")); nothing to do"
+    exit 0
+fi
+
+old_ver="$(mkver HEAD)"
+new_ver="$(mkver "$new")"
+if [[ "$new" != "$base" ]]; then
+    echo "==> fairydust moved: $(mkver "$base") -> $new_ver ($(git log -1 --format='%h %cd' --date=short "$new"))"
+    backup="fairydust-sep/$old_ver"
+    git rev-parse -q --verify "refs/tags/$backup" >/dev/null && backup="$backup-$(date +%Y%m%d%H%M)"
+    git tag "$backup" HEAD
+    echo "    backup of the current branch: tag $backup"
+
+    # Upstream changes to files we patch: worth a look even if it rebases cleanly.
+    git diff --stat "$base" "$new" -- drivers/soc/apple drivers/spi/spi-apple.c \
+        security/keys/trusted-keys/trusted_core.c include/keys/trusted-type.h \
+        arch/arm64/boot/dts/apple/t8112.dtsi arch/arm64/boot/dts/apple/t8112-j413.dts \
+        rust/kernel/workqueue.rs rust/kernel/dma.rs rust/kernel/platform.rs | sed 's/^/    upstream: /'
+
+    echo "==> Rebasing $ours commit(s) onto $new_ver"
+    if ! git rebase --autostash --onto "$new" "$base" "$KERNEL_BRANCH"; then
+        echo >&2
+        echo "!! rebase conflict. Fix the files, 'git add' them, 'git rebase --continue'," >&2
+        echo "   then: git tag -f $BASE_TAG $new && fairydust-sep-update --force" >&2
+        echo "   Or undo everything: git rebase --abort" >&2
+        exit 1
+    fi
+    git tag -f "$BASE_TAG" "$new" >/dev/null
+    # record the base for fresh clones (setup/00-get-sources.sh)
+    if [[ -w "$TOOLS_DIR/config/fairydust-base" ]]; then
+        echo "$new" > "$TOOLS_DIR/config/fairydust-base"
+        echo "    updated $TOOLS_DIR/config/fairydust-base (commit it in the tools repo)"
+    fi
+    git log --oneline "$new..HEAD"
+fi
+
+echo "==> Building $(kver)"
+if ! "$TOOLS_DIR/setup/01-build-kernel.sh"; then
+    echo >&2
+    echo "!! build failed on $new_ver. Usually a kernel Rust/C API change in the SEP" >&2
+    echo "   driver: fix it, commit on $KERNEL_BRANCH, rerun with --force." >&2
+    echo "   To return to the working version: git -C $KTREE reset --hard ${backup:-<backup tag>}" >&2
+    exit 1
+fi
+
+if [[ "$PUSH" == 1 ]]; then
+    url="$(git remote get-url fork)"; repo="${url#https://github.com/}"; repo="${repo%.git}"
+    echo "==> Publishing to $repo"
+    if [[ -n "${backup:-}" ]]; then
+        # keep the previous version on the fork under its own name
+        gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$KERNEL_BRANCH-$old_ver" \
+            -f "sha=$(git rev-parse "$backup")" >/dev/null 2>&1 \
+            || echo "    ($KERNEL_BRANCH-$old_ver already on the fork)"
+        # point the fork's branch at the new upstream base first, so the push
+        # only uploads our commits (this clone is blob-less)
+        gh api -X PATCH "repos/$repo/git/refs/heads/$KERNEL_BRANCH" -f "sha=$new" -F force=true >/dev/null
+    fi
+    git push --force fork "$KERNEL_BRANCH"
+fi
+
+if [[ "$INSTALL" == 1 ]]; then
+    "$TOOLS_DIR/setup/02-install-kernel.sh"
+    echo "After testing Touch ID on $(kver), make it the default: $TOOLS_DIR/setup/06-finalize.sh"
+else
+    echo "Built $(kver). Install with: $TOOLS_DIR/setup/02-install-kernel.sh"
+fi
+[[ "$PUSH" == 0 ]] && echo "Publish with: fairydust-sep-update --push   (or git push --force fork $KERNEL_BRANCH)"
+exit 0

@@ -12,7 +12,7 @@
 #     version changes (fprintd from Fedora must match it)
 #  3. tell you when the default kernel isn't the -sep one, when Fedora's m1n1
 #     moved past the patched stage 2, or when the aurora driver has new
-#     commits (then run: aurora-sep-update)
+#     commits (aurora-sep-update), or when fairydust moved (fairydust-sep-update)
 #
 # Settings: /etc/aurora-sep/updater.conf. Log: /var/log/aurora-sep-updater.log
 set -uo pipefail
@@ -30,6 +30,8 @@ M1N1_DEST=/usr/local/lib/m1n1-sep
 M1N1_SRC=""
 M1N1_BASE=2.0.1
 TOOLS_DIR=""
+UPSTREAM_REMOTE=origin
+UPSTREAM_BRANCH=fairydust
 # shellcheck source=/dev/null
 [[ -r "$CONF" ]] && . "$CONF"
 
@@ -110,6 +112,11 @@ if [[ "$CHECK_UPSTREAM" == 1 && -n "$BUILD_USER" && -n "$KTREE" ]]; then
     local_rev="$(as_user git -C "$KTREE" rev-parse "$AURORA_REF" 2>/dev/null || true)"
     if [[ -n "$remote" && "$remote" != "$local_rev" ]]; then
         say "aurora SEP driver has new commits (${remote:0:12}); run 'aurora-sep-update' as $BUILD_USER to rebuild"
+    fi
+    fd_remote="$(as_user timeout 20 git -C "$KTREE" ls-remote "$UPSTREAM_REMOTE" "$UPSTREAM_BRANCH" 2>/dev/null | cut -f1)"
+    fd_base="$(as_user git -C "$KTREE" rev-parse -q --verify 'refs/tags/fairydust-sep/base^{commit}' 2>/dev/null || true)"
+    if [[ -n "$fd_remote" && -n "$fd_base" && "$fd_remote" != "$fd_base" ]]; then
+        say "$UPSTREAM_BRANCH has moved (${fd_remote:0:12}); run 'fairydust-sep-update --install' as $BUILD_USER for a new -sep kernel"
     fi
 fi
 exit 0
