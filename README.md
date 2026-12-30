@@ -4,7 +4,8 @@ Touch ID on **Fedora Asahi Remix** (MacBook Air M2, J413) by porting the
 [aurora-silicon](https://github.com/aurora-silicon) Secure Enclave (SEP)
 driver onto Asahi's `fairydust` kernel.
 
-Tested 2026-12-29 on J413 / T8112, Fedora 45, macOS 27.3:
+Tested on J413 / T8112, Fedora 45, macOS 27.3 (7.3.8 on 2026-12-29, 7.3.10 on
+2026-12-30):
 fingerprint enrol, match, match again after a reboot (identity restored from
 the saved Catacombs), plus PAM for sudo/login/lock screen.
 
@@ -18,7 +19,7 @@ the saved Catacombs), plus PAM for sudo/login/lock screen.
 
 | Piece | Where | What |
 |---|---|---|
-| Kernel | [benjimonjo/linux `fairydust-sep-touchid`](https://github.com/benjimonjo/linux/tree/fairydust-sep-touchid) | fairydust 7.3.8 + aurora SEP driver (ported), runtime trusted-key sources, `spi-apple` hardware CS timing, J413 SPI2/Mesa/`sep` alias DT |
+| Kernel | [benjimonjo/linux `fairydust-sep-touchid`](https://github.com/benjimonjo/linux/tree/fairydust-sep-touchid) | fairydust 7.3.10 + aurora SEP driver (ported), runtime trusted-key sources, `spi-apple` hardware CS timing, J413 SPI2/Mesa/`sep` alias DT. The tested 7.3.8 build stays on `fairydust-sep-touchid-7.3.8` |
 | m1n1 stage 2 | [benjimonjo/m1n1 `fedora-2.0.1-sep`](https://github.com/benjimonjo/m1n1/tree/fedora-2.0.1-sep) | v2.0.1 + don't touch the SEP on M2+ (keeps iBoot's warm registration), forward `apfs-preboot-uuid` |
 | libfprint | built locally | Fedora's libfprint version + aurora's `apple-sep` patch, in `/opt/aurora-sep` |
 | this repo | | setup scripts, SELinux module, dnf updater |
@@ -111,7 +112,7 @@ setup/06-finalize.sh
 
 | Symptom | Fix |
 |---|---|
-| Rust build errors | 7.3.8 API: module params, `workqueue::system_percpu`, `dma_data_direction` path, `Coherent::dma_address`, `platform::Driver::Data` |
+| Rust build errors | 7.3 API: module params, `workqueue::system_percpu`, `dma_data_direction` path, `Coherent::dma_address`, `platform::Driver::Data` |
 | Kconfig recursive dependency | `APPLE_SEP` depends on `RUST_APPLE_MAILBOX` instead of selecting it |
 | `xART ... unavailable: ENODEV` (really ENOENT) | `store_shim`: resolve paths from PID 1's root; kernel threads still see the initramfs (`patches/0001`) |
 | Oops in `register_trusted_key_source` | `migratable` was `__ro_after_init` in fairydust |
